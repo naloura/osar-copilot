@@ -1,0 +1,189 @@
+# Copilot for Security Promptbook — Security Impact Report (SIR)
+# Reference: https://learn.microsoft.com/en-us/security-copilot/promptbooks-create
+#
+# This promptbook captures the SIR workflow (Step 0 gate -> intake -> analysis ->
+# report) as a chained sequence of prompts inside Microsoft Copilot for Security.
+# It assumes the spec and seven modules live in a tenant SharePoint document
+# library and that a Microsoft Graph plugin is configured so the promptbook can
+# reference them by URL.
+#
+# Replace placeholder SharePoint URLs and Session Config token values with your
+# tenant's specifics before importing.
+
+name: "Security Impact Report — SIR Workflow"
+description: >
+  Generates a decision-grade Security and Impact Report for an application,
+  vendor SaaS, or source-code release. Implements the Step 0 sensitive-data
+  gate, structured intake, analysis tasks A through G, and the report sections
+  defined in the SIR toolkit spec. Uses Defender XDR, Sentinel, Purview, and
+  Intune plugins for current-state security context where available.
+version: "1.0"
+
+# Plugins consumed by this promptbook. Configure these in your Copilot for
+# Security workspace before running. Some plugins are Microsoft-supplied; others
+# are custom (e.g., the SharePoint plugin pointing at the SIR knowledge library).
+plugins:
+  - name: "Microsoft Defender XDR"
+    purpose: "Threat intel, detection signals, and device posture for assets under review."
+  - name: "Microsoft Sentinel"
+    purpose: "Hunting queries against external IPs and domains the asset transmits to."
+  - name: "Microsoft Purview"
+    purpose: "Sensitivity-label and DLP-policy lookups during Step 0."
+  - name: "Microsoft Intune"
+    purpose: "MDM compliance posture for assets deployed to managed devices."
+  - name: "SIR Knowledge (custom)"
+    purpose: >
+      Reads the SharePoint document library that holds the spec and seven
+      modules. Replace the URL below with your tenant's actual library.
+    knowledge_root: "https://YOURTENANT.sharepoint.com/sites/SIR-Agent/Knowledge"
+
+# Inputs the analyst supplies when running the promptbook
+inputs:
+  - name: asset_name
+    type: string
+    description: "Name of the asset under review (e.g., 'PhishTrainer 2')."
+    required: true
+  - name: asset_type
+    type: enum
+    values:
+      - "Internal application (source code)"
+      - "Vendor SaaS"
+      - "Source code release"
+      - "Infrastructure change"
+    required: true
+  - name: constituent_facing
+    type: boolean
+    description: "Is the asset constituent-facing or public-facing? (Triggers WCAG module.)"
+    default: false
+  - name: source_links
+    type: string
+    description: >
+      Newline-separated list of SharePoint URLs, OneDrive links, or attached
+      file references for the source material under review.
+    required: false
+  - name: session_config_block
+    type: string
+    description: >
+      Optional. Paste the `## SIR Session Config` markdown block here if you
+      have one. Otherwise, the promptbook will run the configurator inline.
+    required: false
+
+# The chained prompts. Each prompt runs in sequence; outputs from earlier
+# prompts are available as context to later prompts.
+prompts:
+
+  - id: load_spec
+    title: "Load spec and modules"
+    prompt: |
+      Read the Security Impact Report spec from the SIR Knowledge library:
+      `Security_Impact_Report_AI_Instructions.md`. Confirm you have the spec
+      loaded and that you can reference the seven module files by exact
+      filename. Apply the Session Config below if provided; otherwise run the
+      four-group configurator.
+
+      Session Config (if provided):
+      {{session_config_block}}
+
+  - id: step_zero_gate
+    title: "Step 0 — Sensitive Data Challenge Gate"
+    prompt: |
+      Execute Step 0 of the spec against the source material at:
+      {{source_links}}
+
+      Use the Microsoft Purview plugin to look up the sensitivity label of each
+      referenced file. Treat the Purview label as the canonical classification.
+      Run the heuristic regulated-data scan against any inline text. If
+      confidence is below 60%, proceed; if 60–98%, present the attestation
+      challenge; if 99%+ on FTI/SSA/CJIS, present the hard stop.
+
+      Output the Session Log entry per Section 0.6.
+
+  - id: step_one_intake
+    title: "Step 1 — Intake and Information Gathering"
+    prompt: |
+      Conduct intake per Step 1 of the spec. The asset is `{{asset_name}}` of
+      type `{{asset_type}}`. Constituent-facing: `{{constituent_facing}}`.
+
+      Determine which modules from the Module Loading Directives apply. If the
+      asset type is "Vendor SaaS," use the Defender XDR and Sentinel plugins to
+      pull current threat intel on the vendor's published domains.
+
+      Confirm the Session Config values cover every {TOKEN} the spec requires.
+      Ask for missing values before proceeding.
+
+  - id: step_two_analysis
+    title: "Step 2 — Analysis Tasks A through G"
+    prompt: |
+      Execute Analysis Tasks A and B from the spec, plus the applicable
+      Tasks C–G from the consulted modules. Specifically:
+
+      - Task D (NIST 800-53) — always; consult `Module_NIST_800-53_Controls.md`
+      - Task G (Infrastructure Impact) — always; consult `Module_Infrastructure_Impact.md`
+      - Task C and E (Source Code) — only if `{{asset_type}}` is "Internal application (source code)" or "Source code release"; consult `Module_Source_Code_Analysis.md`
+      - Task F (WCAG) — only if `{{constituent_facing}}` is true; consult `Module_WCAG_Accessibility.md`
+
+      For vendor solutions, use the Sentinel plugin to run a hunting query for
+      any external IP or domain the vendor's documentation references.
+
+      Determine the Overall Risk Rating from the analysis. If MEDIUM, HIGH, or
+      CRITICAL, also consult `Module_POAM.md` for Section 8.6/8.
+
+  - id: step_three_report
+    title: "Step 3 — Write the Report"
+    prompt: |
+      Write the complete Security and Impact Report following the format
+      specified in Step 3 of the spec. Begin with the CSS style block, then the
+      cover page, then Sections 1 through 9. Use the frozen section names
+      exactly. Apply Session Config values to every {TOKEN} reference.
+
+      For Section 7 (NIST), use ONLY the 27 controls listed in
+      `Module_NIST_800-53_Controls.md`. For Section 8.6 (POA&M), include only if
+      the Overall Risk Rating from Step 2 is non-LOW.
+
+  - id: step_six_followups
+    title: "Step 6 — Delivery and Follow-ups"
+    prompt: |
+      Deliver the report as a single continuous markdown document. Then offer
+      the user the seven follow-up actions:
+
+      1. Open the report in Word with Copilot's native integration; the user
+         applies the recommended Purview sensitivity label from Section 6.6
+         before saving.
+      2. Save the report to a `Reports/` folder in the originating SharePoint
+         site, with the recommended sensitivity label applied.
+      3. Produce a one-page executive brief.
+      4. Export NIST controls as a standalone compliance checklist.
+      5. Build a POA&M tracking workbook in Excel using Copilot's Excel
+         integration (only if a POA&M section was generated).
+      6. Generate a standalone executive cost-comparison summary from
+         Section 9.3 for budget justification.
+      7. Re-run with a different Session Config (e.g., a sister agency
+         adopting the toolkit).
+
+# Output handling
+output:
+  format: markdown
+  destination:
+    type: copilot_chat
+    notes: >
+      The report is delivered inline in the Copilot for Security chat. Use the
+      "Open in Word" follow-up to convert to a styled Word document for
+      distribution.
+  audit:
+    log_to: "Microsoft Purview audit log"
+    sensitivity_label_propagation: true
+    notes: >
+      The resulting report's sensitivity label should match the highest
+      classification observed during analysis (per Section 6.6 of the spec).
+
+# Deployment notes
+notes: |
+  - Replace `https://YOURTENANT.sharepoint.com/sites/SIR-Agent/Knowledge` with
+    your tenant's actual SharePoint URL.
+  - Test in a sandbox tenant before publishing to production. A full SIR run
+    consumes more SCU than typical security queries — budget accordingly.
+  - Promptbook owners should be members of the security workspace's
+    `SecurityAdministrator` or `SecurityOperator` role.
+  - For the SIR-Agent declarative agent variant (deployed in M365 Copilot,
+    not Copilot for Security), see `declarative-agent.json` and
+    `Tenant_Deployment_Guide.md` Path 1.
